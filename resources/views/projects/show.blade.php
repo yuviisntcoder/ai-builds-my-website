@@ -113,6 +113,7 @@
 
     <button type="submit">Save my confirmed facts</button>
 </form>
+
 <form method="POST" action="{{ route('projects.generate', $project->token) }}">
     @csrf
     <button type="submit">Build my website from my confirmed facts</button>
@@ -121,12 +122,63 @@
 
 @if ($project->sections->count())
     <h2>Your website draft</h2>
+    <p class="hint">Edit any text and save it, or ask the AI to rewrite just one section from your confirmed facts.</p>
+
     @foreach ($project->sections as $section)
+        @php $c = $section->content; @endphp
         <div class="card">
-            <strong>{{ $section->section_key }}</strong>
-            <pre class="small">{{ json_encode($section->content, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre>
+            <strong>{{ ucfirst($section->section_key) }}</strong>
+
+            <form method="POST" action="{{ route('projects.section.update', [$project->token, $section->section_key]) }}">
+                @csrf
+                @if ($section->section_key === 'hero')
+                    <label>Headline</label>
+                    <input type="text" name="headline" value="{{ $c['headline'] ?? '' }}">
+                    <label>Tagline</label>
+                    <input type="text" name="tagline" value="{{ $c['tagline'] ?? '' }}">
+                @elseif ($section->section_key === 'about')
+                    <label>About text</label>
+                    <textarea name="text" rows="4">{{ $c['text'] ?? '' }}</textarea>
+                @elseif ($section->section_key === 'services')
+                    <label>One item per line</label>
+                    <textarea name="items" rows="5">{{ implode("\n", $c['items'] ?? []) }}</textarea>
+                @else
+                    @foreach (['phone', 'email', 'address', 'hours'] as $f)
+                        <label>{{ ucfirst($f) }}</label>
+                        <input type="text" name="{{ $f }}" value="{{ $c[$f] ?? '' }}">
+                    @endforeach
+                @endif
+                <button type="submit">Save this section</button>
+            </form>
+
+            <form method="POST" action="{{ route('projects.section.regenerate', [$project->token, $section->section_key]) }}">
+                @csrf
+                <button type="submit" class="secondary">Regenerate this section</button>
+            </form>
+
+            @if (in_array($section->section_key, ['services', 'contact']))
+                <div class="small">This resets the section to your confirmed facts. No AI is used here.</div>
+            @endif
         </div>
     @endforeach
+
+    <h2>Publish</h2>
+    <p><a href="{{ route('projects.preview', $project->token) }}" target="_blank">Preview your website</a></p>
+
+    @if ($project->status === 'published')
+        <div class="notice">Your website is live at
+            <a href="{{ route('site.public', $project->slug) }}" target="_blank">{{ route('site.public', $project->slug) }}</a>
+        </div>
+        <form method="POST" action="{{ route('projects.unpublish', $project->token) }}">
+            @csrf
+            <button type="submit">Make it private again</button>
+        </form>
+    @else
+        <form method="POST" action="{{ route('projects.publish', $project->token) }}">
+            @csrf
+            <button type="submit">Publish my website</button>
+        </form>
+    @endif
 @endif
 
 <p class="small">Keep this page link. It is your private link: {{ url()->current() }}</p>

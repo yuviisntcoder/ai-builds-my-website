@@ -16,7 +16,15 @@ class ProjectController extends Controller
 {     // one answer per field, or many ticks
     private const SINGLE = ['phone', 'email', 'address', 'hours'];
     private const MULTI = ['service', 'about'];
+
+        // which boxes each section has
+    private const EDITABLE = [
+        'hero' => ['headline', 'tagline'],
+        'about' => ['text'],
+        'contact' => ['phone', 'email', 'address', 'hours'],
+    ];
     public function create()
+    
     {
         return view('projects.create');
     }
@@ -243,6 +251,95 @@ class ProjectController extends Controller
 
         return redirect()->route('projects.show', $token)
             ->with('notice', 'Your website draft is ready below.');
+    }
+        // the owner sees the site before it goes public
+    public function preview(string $token)
+    {
+        $project = $this->find($token);
+        abort_if($project->sections->isEmpty(), 404);
+
+        return view('site', ['project' => $project, 'sections' => $project->sections->keyBy('section_key')]);
+    }
+
+    public function publish(string $token)
+    {
+        $project = $this->find($token);
+        abort_if($project->sections->isEmpty(), 404);
+
+        // keep the same address if it was published before
+        $slug = $project->slug ?: ((Str::slug($project->business_name) ?: 'site') . '-' . Str::lower(Str::random(5)));
+        $project->update(['slug' => $slug, 'status' => 'published', 'published_at' => now()]);
+
+        return redirect()->route('projects.show', $token)->with('notice', 'Your website is live.');
+    }
+
+    public function unpublish(string $token)
+    {
+        $project = $this->find($token);
+        $project->update(['status' => 'ready', 'published_at' => null]);
+
+        return redirect()->route('projects.show', $token)->with('notice', 'Your website is now private again.');
+    }
+
+    // the public page, anyone with the link can open it, no token
+    public function site(string $slug)
+    {
+        $project = Project::where('slug', $slug)->where('status', 'published')->firstOrFail();
+
+        return view('site', ['project' => $project, 'sections' => $project->sections->keyBy('section_key')]);
+    }
+        // the owner changes the text by hand
+    public function updateSection(Request $request, string $token, string $key)
+    {
+        $project = $this->find($token);
+        $section = $project->sections()->where('section_key', $key)->firstOrFail();
+
+        if ($key === 'services') {
+            $request->validate(['items' => 'nullable|string|max:3000']);
+            $lines = preg_split('/\R/', (string) $request->input('items', ''));
+            $items = array_values(array_filter(array_map('trim', $lines)));
+            $content = ['items' => array_slice($items, 0, 30)];
+        } elseif (isset(self::EDITABLE[$key])) {
+            $rules = [];
+            foreach (self::EDITABLE[$key] as $field) {
+                $rules[$field] = 'nullable|string|max:1000';
+            }
+            $request->validate($rules);
+
+            // empty boxes are left out so the page just hides them
+            $content = [];
+            foreach (self::EDITABLE[$key] as $field) {
+                $value = trim((string) $request->input($field, ''));
+                if ($value !== '') {
+                    $content[$field] = $value;
+                }
+            }
+        } else {
+            abort(404);
+        }
+
+        $section->update(['content' => $content]);
+
+        return redirect()->route('projects.show', $token)
+            ->with('notice', 'Saved your changes to the ' . $key . ' section.');
+    }
+
+    // rebuilds just one section, the others stay untouched
+    public function regenerateSection(string $token, string $key, SiteGenerator $generator)
+    {
+        set_time_limit(120);
+        $project = $this->find($token);
+        abort_unless(in_array($key, ['hero', 'about', 'services', 'contact'], true), 404);
+
+        try {
+            $generator->generate($project, $key);
+        } catch (AiUnavailableException $e) {
+            // the old text is still there, nothing was lost
+            return redirect()->route('projects.show', $token)->with('error', $e->friendlyMessage());
+        }
+
+        return redirect()->route('projects.show', $token)
+            ->with('notice', 'The ' . $key . ' section was rebuilt from your confirmed facts.');
     }
 
     private function find(string $token): Project

@@ -90,3 +90,8 @@ textarea {
 .pick input {
     margin-top: 4px;
 }
+button.secondary {
+    background: #e5e7eb;
+    color: #111;
+    margin-left: 8px;
+}
