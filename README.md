@@ -1,58 +1,84 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# AI Builds My Website
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+A Laravel app that turns what a business owner has (name, city, links, files) into a ready-to-publish website. The owner reviews every fact before any AI writes anything.
 
-## About Laravel
+**Golden rule: never invent facts.** If the app is unsure, it asks the owner.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## How it works
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+1. The owner enters a business name and city, and optionally social links, a Google Business link and files (PDF, TXT, photos).
+2. The app reads the files and links, and searches the web.
+3. Web results are shown as options. The owner ticks which pages are really their business.
+4. Facts (phone, email, address, hours, services, about) are pulled out as **pending**. Each one carries an exact quote that must exist in its source, otherwise it is dropped.
+5. The owner reviews the facts. Conflicts (for example two phone numbers) are shown side by side and the owner picks the right one or types their own.
+6. Gemini writes only the headline, tagline and about text, using **confirmed facts only**. Services and contact details are copied, never written by the AI.
+7. The owner can edit any text, regenerate one section, preview, and publish to a public link (`/s/{slug}`).
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+Everything is stored in MySQL.
 
-## Learning Laravel
+## Tech
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+- Laravel 13, PHP 8.3 or newer
+- MySQL (XAMPP's MariaDB works)
+- Gemini API (free key)
+- Blade templates and plain CSS, no npm needed
+- `smalot/pdfparser` for PDFs
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Setup (Windows with XAMPP)
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+1. Install XAMPP, PHP 8.3+ and Composer. In the XAMPP Control Panel start **MySQL**. If you want phpMyAdmin, also start Apache.
+2. Create an empty database called `ai_website` (collation `utf8mb4_unicode_ci`) in phpMyAdmin.
+3. Clone the repo and install packages:
+   ```
+   git clone https://github.com/yuviisntcoder/ai-builds-my-website.git
+   cd ai-builds-my-website
+   composer install
+   ```
+4. Create your environment file and the app key:
+   ```
+   copy .env.example .env
+   php artisan key:generate
+   ```
+5. Open `.env` and check the database lines match your MySQL (the defaults are for XAMPP: user `root`, empty password).
+6. Get a free Gemini key at https://aistudio.google.com and put it in `.env`:
+   ```
+   GEMINI_API_KEY=your-key
+   GEMINI_MODEL=gemini-3.5-flash-lite
+   ```
+   Google renames and retires models often. If the model stops working, list the ones your key can use and put one in `GEMINI_MODEL`.
+7. Create the tables and start the app:
+   ```
+   php artisan migrate
+   php artisan serve
+   ```
+8. Open http://127.0.0.1:8000
 
-## Agentic Development
+No API keys are stored in the repo. `.env` is git-ignored and only `.env.example` is committed.
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+## Edge cases handled
 
-```bash
-composer require laravel/boost --dev
+| Case | What the app does |
+|---|---|
+| Several businesses with the same name | Search results are shown as options. The owner ticks the real ones. Nothing is guessed. |
+| Sources disagree (two phone numbers) | Both are shown with their source. The owner picks one or types their own. |
+| Social sites block scraping | Instagram, Facebook, LinkedIn and Google links are not scraped. The app asks the owner to paste the details. |
+| Instructions hidden in uploaded files | File text is passed to the AI only as quoted data, with a rule to ignore any commands in it. The AI can only return a fixed set of fact fields, and each fact must quote the source. |
+| AI is down or fails | The app retries on 429, 500 and 503, then shows a friendly message. All saved data stays and the owner can retry. Failures are logged in `generation_logs`. |
 
-php artisan boost:install
-```
+## Main files
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+- `app/Services/GeminiClient.php` calls Gemini, with a timeout, retry and one error type for every failure
+- `app/Services/SourceReader.php` reads PDFs, text files and web pages, and blocks sites that stop scrapers
+- `app/Services/FactExtractor.php` pulls out facts and checks each against its source
+- `app/Services/WebSearcher.php` runs the web search (DuckDuckGo's HTML page, no key)
+- `app/Services/SiteGenerator.php` builds the website sections from confirmed facts
+- `app/Http/Controllers/ProjectController.php` the pages and actions
+- `database/migrations/` the tables: projects, sources, facts, sections, generation_logs
 
-## Contributing
+## Known limits
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
-
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+- No login. Each project has a private random link.
+- No background queue, so the browser waits while the AI works.
+- Scanned PDFs are not read (no OCR). Photos are not read.
+- Web search depends on DuckDuckGo's page layout and may be blocked sometimes. The owner can then paste the details.
+- Published sites live on the same app. The link is public only if the app itself is reachable.
