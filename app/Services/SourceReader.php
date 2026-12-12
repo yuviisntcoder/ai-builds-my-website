@@ -83,4 +83,4 @@ class SourceReader
 
         return trim(preg_replace('/\s+/', ' ', $text));
     }
-}
+}app/Services/GeminiClient.php
