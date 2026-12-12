@@ -125,9 +125,12 @@
     <p class="hint">Edit any text and save it, or ask the AI to rewrite just one section from your confirmed facts.</p>
 
     @foreach ($project->sections as $section)
-        @php $c = $section->content; @endphp
-        <div class="card">
+               @php $c = $section->content; $msg = session('section_msg'); @endphp
+        <div class="card" id="section-{{ $section->section_key }}">
             <strong>{{ ucfirst($section->section_key) }}</strong>
+            @if ($msg && $msg['key'] === $section->section_key)
+                <div class="{{ $msg['type'] }}">{{ $msg['text'] }}</div>
+            @endif
 
             <form method="POST" action="{{ route('projects.section.update', [$project->token, $section->section_key]) }}">
                 @csrf

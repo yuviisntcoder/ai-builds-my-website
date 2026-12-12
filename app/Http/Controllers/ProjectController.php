@@ -288,7 +288,7 @@ class ProjectController extends Controller
 
         return view('site', ['project' => $project, 'sections' => $project->sections->keyBy('section_key')]);
     }
-        // the owner changes the text by hand
+           // the owner changes the text by hand
     public function updateSection(Request $request, string $token, string $key)
     {
         $project = $this->find($token);
@@ -320,8 +320,9 @@ class ProjectController extends Controller
 
         $section->update(['content' => $content]);
 
-        return redirect()->route('projects.show', $token)
-            ->with('notice', 'Saved your changes to the ' . $key . ' section.');
+        // #section-... brings the page back to this section
+        return redirect(route('projects.show', $token) . '#section-' . $key)
+            ->with('section_msg', ['key' => $key, 'type' => 'notice', 'text' => 'Saved your changes.']);
     }
 
     // rebuilds just one section, the others stay untouched
@@ -331,15 +332,18 @@ class ProjectController extends Controller
         $project = $this->find($token);
         abort_unless(in_array($key, ['hero', 'about', 'services', 'contact'], true), 404);
 
+        $back = route('projects.show', $token) . '#section-' . $key;
+
         try {
             $generator->generate($project, $key);
         } catch (AiUnavailableException $e) {
             // the old text is still there, nothing was lost
-            return redirect()->route('projects.show', $token)->with('error', $e->friendlyMessage());
+            return redirect($back)
+                ->with('section_msg', ['key' => $key, 'type' => 'error', 'text' => $e->friendlyMessage()]);
         }
 
-        return redirect()->route('projects.show', $token)
-            ->with('notice', 'The ' . $key . ' section was rebuilt from your confirmed facts.');
+        return redirect($back)
+            ->with('section_msg', ['key' => $key, 'type' => 'notice', 'text' => 'This section was rebuilt from your confirmed facts.']);
     }
 
     private function find(string $token): Project
