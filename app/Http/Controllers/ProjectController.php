@@ -2,29 +2,30 @@
 
 namespace App\Http\Controllers;
 
-use App\Services\SiteGenerator;
 use App\Exceptions\AiUnavailableException;
 use App\Models\GenerationLog;
 use App\Models\Project;
 use App\Services\FactExtractor;
+use App\Services\SiteGenerator;
 use App\Services\SourceReader;
 use App\Services\WebSearcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
 class ProjectController extends Controller
-{     // one answer per field, or many ticks
+{
+    // one answer per field, or many ticks
     private const SINGLE = ['phone', 'email', 'address', 'hours'];
     private const MULTI = ['service', 'about'];
 
-        // which boxes each section has
+    // which boxes each section has
     private const EDITABLE = [
         'hero' => ['headline', 'tagline'],
         'about' => ['text'],
         'contact' => ['phone', 'email', 'address', 'hours'],
     ];
+
     public function create()
-    
     {
         return view('projects.create');
     }
@@ -82,10 +83,12 @@ class ProjectController extends Controller
         // web results the owner has not picked yet
         $suggested = $project->sources->where('type', 'web')->where('status', 'suggested');
 
-                $single = self::SINGLE;
-        $multi = self::MULTI;
-
-        return view('projects.show', compact('project', 'suggested', 'single', 'multi'));
+        return view('projects.show', [
+            'project' => $project,
+            'suggested' => $suggested,
+            'single' => self::SINGLE,
+            'multi' => self::MULTI,
+        ]);
     }
 
     // read files and links, search the web once, pull facts out
@@ -99,30 +102,9 @@ class ProjectController extends Controller
         }
 
         $notice = null;
+        // the web is searched only once per project
         if (!$project->sources()->where('type', 'web')->exists()) {
-            try {
-                $results = $searcher->search("{$project->business_name} {$project->city}");
-            } catch (\Throwable $e) {
-                $results = []; // search down, we just ask the owner instead
-            }
-
-            $known = $project->sources()->pluck('location')->all();
-            $found = 0;
-            foreach ($results as $r) {
-                if (in_array($r['url'], $known)) {
-                    continue;
-                }
-                // the owner must pick these, nothing is trusted yet
-                $project->sources()->create([
-                    'type' => 'web',
-                    'label' => $r['title'],
-                    'location' => $r['url'],
-                    'status' => 'suggested',
-                    'raw_text' => $r['snippet'],
-                ]);
-                $found++;
-            }
-            if ($found === 0) {
+            if ($this->saveWebResults($project, $searcher) === 0) {
                 $notice = 'The web search found nothing, so please add or paste your details.';
             }
         }
@@ -180,7 +162,8 @@ class ProjectController extends Controller
 
         return redirect()->route('projects.show', $token)->with('error', $error);
     }
-        // the owner decides which facts are true
+
+    // the owner decides which facts are true
     public function review(Request $request, string $token)
     {
         $project = $this->find($token);
@@ -193,44 +176,17 @@ class ProjectController extends Controller
         ]);
 
         foreach (self::SINGLE as $field) {
-            $choice = $request->input("single.$field"); // a fact id, "custom" or "skip"
-            $typed = trim((string) $request->input("custom.$field", ''));
-            if ($choice === null && $typed === '') {
-                continue; // nothing answered for this field
-            }
-
-            $facts = $project->facts()->where('field', $field)->where('status', '!=', 'rejected')->get();
-            $keep = null;
-
-            if ($choice !== 'skip') {
-                if (ctype_digit((string) $choice)) {
-                    $keep = $facts->firstWhere('id', (int) $choice);
-                } elseif ($typed !== '') {
-                    // typed by the owner, so it has no source
-                    $keep = $project->facts()->create([
-                        'field' => $field, 'value' => $typed, 'status' => 'confirmed',
-                    ]);
-                }
-            }
-
-            foreach ($facts as $fact) {
-                $fact->update(['status' => $keep && $fact->id === $keep->id ? 'confirmed' : 'rejected']);
-            }
+            $this->confirmSingleField($project, $field, $request);
         }
-
-        // services and about: ticked means confirmed, the rest is rejected
-        $ticked = array_map('intval', $request->input('multi', []));
-        $facts = $project->facts()->whereIn('field', self::MULTI)->where('status', '!=', 'rejected')->get();
-        foreach ($facts as $fact) {
-            $fact->update(['status' => in_array($fact->id, $ticked, true) ? 'confirmed' : 'rejected']);
-        }
+        $this->confirmTickedFacts($project, array_map('intval', $request->input('multi', [])));
 
         $project->update(['status' => 'reviewed']);
 
         return redirect()->route('projects.show', $token)
             ->with('notice', 'Saved. Only the facts you confirmed will be used for your website.');
     }
-        // builds the website draft from confirmed facts only
+
+    // builds the website draft from confirmed facts only
     public function generate(string $token, SiteGenerator $generator)
     {
         set_time_limit(120);
@@ -252,13 +208,14 @@ class ProjectController extends Controller
         return redirect()->route('projects.show', $token)
             ->with('notice', 'Your website draft is ready below.');
     }
-        // the owner sees the site before it goes public
+
+    // the owner sees the site before it goes public
     public function preview(string $token)
     {
         $project = $this->find($token);
         abort_if($project->sections->isEmpty(), 404);
 
-        return view('site', ['project' => $project, 'sections' => $project->sections->keyBy('section_key')]);
+        return $this->renderSite($project);
     }
 
     public function publish(string $token)
@@ -286,39 +243,16 @@ class ProjectController extends Controller
     {
         $project = Project::where('slug', $slug)->where('status', 'published')->firstOrFail();
 
-        return view('site', ['project' => $project, 'sections' => $project->sections->keyBy('section_key')]);
+        return $this->renderSite($project);
     }
-           // the owner changes the text by hand
+
+    // the owner changes the text by hand
     public function updateSection(Request $request, string $token, string $key)
     {
         $project = $this->find($token);
         $section = $project->sections()->where('section_key', $key)->firstOrFail();
 
-        if ($key === 'services') {
-            $request->validate(['items' => 'nullable|string|max:3000']);
-            $lines = preg_split('/\R/', (string) $request->input('items', ''));
-            $items = array_values(array_filter(array_map('trim', $lines)));
-            $content = ['items' => array_slice($items, 0, 30)];
-        } elseif (isset(self::EDITABLE[$key])) {
-            $rules = [];
-            foreach (self::EDITABLE[$key] as $field) {
-                $rules[$field] = 'nullable|string|max:1000';
-            }
-            $request->validate($rules);
-
-            // empty boxes are left out so the page just hides them
-            $content = [];
-            foreach (self::EDITABLE[$key] as $field) {
-                $value = trim((string) $request->input($field, ''));
-                if ($value !== '') {
-                    $content[$field] = $value;
-                }
-            }
-        } else {
-            abort(404);
-        }
-
-        $section->update(['content' => $content]);
+        $section->update(['content' => $this->contentFromRequest($request, $key)]);
 
         // #section-... brings the page back to this section
         return redirect(route('projects.show', $token) . '#section-' . $key)
@@ -349,6 +283,111 @@ class ProjectController extends Controller
     private function find(string $token): Project
     {
         return Project::where('token', $token)->firstOrFail();
+    }
+
+    // one answer per field: keep the chosen fact, reject the others
+    private function confirmSingleField(Project $project, string $field, Request $request): void
+    {
+        $choice = $request->input("single.$field"); // a fact id, "custom" or "skip"
+        $typed = trim((string) $request->input("custom.$field", ''));
+        if ($choice === null && $typed === '') {
+            return; // nothing answered for this field
+        }
+
+        $facts = $project->facts()->where('field', $field)->where('status', '!=', 'rejected')->get();
+        $keep = null;
+
+        if ($choice !== 'skip') {
+            if (ctype_digit((string) $choice)) {
+                $keep = $facts->firstWhere('id', (int) $choice);
+            } elseif ($typed !== '') {
+                // typed by the owner, so it has no source
+                $keep = $project->facts()->create([
+                    'field' => $field, 'value' => $typed, 'status' => 'confirmed',
+                ]);
+            }
+        }
+
+        foreach ($facts as $fact) {
+            $fact->update(['status' => $keep && $fact->id === $keep->id ? 'confirmed' : 'rejected']);
+        }
+    }
+
+    // services and about: ticked means confirmed, the rest is rejected
+    private function confirmTickedFacts(Project $project, array $tickedIds): void
+    {
+        $facts = $project->facts()->whereIn('field', self::MULTI)->where('status', '!=', 'rejected')->get();
+
+        foreach ($facts as $fact) {
+            $fact->update(['status' => in_array($fact->id, $tickedIds, true) ? 'confirmed' : 'rejected']);
+        }
+    }
+
+    // searches the web and saves the results as "suggested" sources, returns how many
+    private function saveWebResults(Project $project, WebSearcher $searcher): int
+    {
+        try {
+            $results = $searcher->search("{$project->business_name} {$project->city}");
+        } catch (\Throwable $e) {
+            return 0; // search is down, the owner is asked instead
+        }
+
+        $known = $project->sources()->pluck('location')->all();
+        $saved = 0;
+
+        foreach ($results as $r) {
+            if (in_array($r['url'], $known)) {
+                continue;
+            }
+            // the owner must pick these, nothing is trusted yet
+            $project->sources()->create([
+                'type' => 'web',
+                'label' => $r['title'],
+                'location' => $r['url'],
+                'status' => 'suggested',
+                'raw_text' => $r['snippet'],
+            ]);
+            $saved++;
+        }
+
+        return $saved;
+    }
+
+    // turns the form boxes of one section into the content we save
+    private function contentFromRequest(Request $request, string $key): array
+    {
+        if ($key === 'services') {
+            $request->validate(['items' => 'nullable|string|max:3000']);
+            $lines = preg_split('/\R/', (string) $request->input('items', ''));
+            $items = array_values(array_filter(array_map('trim', $lines)));
+
+            return ['items' => array_slice($items, 0, 30)];
+        }
+
+        abort_unless(isset(self::EDITABLE[$key]), 404);
+
+        $boxes = self::EDITABLE[$key];
+        $request->validate(array_fill_keys($boxes, 'nullable|string|max:1000'));
+
+        // empty boxes are left out so the page just hides them
+        $content = [];
+        foreach ($boxes as $box) {
+            $value = trim((string) $request->input($box, ''));
+            if ($value !== '') {
+                $content[$box] = $value;
+            }
+        }
+
+        return $content;
+    }
+
+    // one page template for both the preview and the public site
+    private function renderSite(Project $project)
+    {
+        return view('site', [
+            'project' => $project,
+            'sections' => $project->sections->keyBy('section_key'),
+        ]);
     }
 
     // runs the extractor on every readable source, safe to repeat (no duplicate facts)

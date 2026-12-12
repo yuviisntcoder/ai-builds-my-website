@@ -10,24 +10,25 @@ use Smalot\PdfParser\Parser;
 class SourceReader
 {
     // these sites block scrapers, so we don't even try
-    private array $blockedHosts = [
+    private const BLOCKED_HOSTS = [
         'instagram.com', 'facebook.com', 'fb.com', 'linkedin.com',
         'google.com', 'goo.gl',
     ];
 
+    // reads one source and saves the result on it (status and raw_text)
     public function read(Source $source): void
     {
+        if ($source->type !== 'file' && $this->isBlockedHost($source->location)) {
+            $source->update(['status' => 'blocked']);
+            return;
+        }
+
         try {
             $text = $source->type === 'file'
                 ? $this->readFile($source)
                 : $this->readLink($source);
         } catch (\Throwable $e) {
             $source->update(['status' => 'failed']);
-            return;
-        }
-
-        if ($text === 'BLOCKED') {
-            $source->update(['status' => 'blocked']);
             return;
         }
 
@@ -49,23 +50,13 @@ class SourceReader
         if ($ext === 'txt') {
             return file_get_contents($path);
         }
+
         return null; // photos are only shown on the site, we don't read them
     }
 
-    private function readLink(Source $source): ?string
+    private function readLink(Source $source): string
     {
-        $host = strtolower(parse_url($source->location, PHP_URL_HOST) ?? '');
-        $host = preg_replace('/^www\./', '', $host);
-
-        foreach ($this->blockedHosts as $blocked) {
-            if ($host === $blocked || str_ends_with($host, '.' . $blocked)) {
-                return 'BLOCKED';
-            }
-        }
-
-        // don't let a link make our server call itself or the local network
-        $ip = gethostbyname($host);
-        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+        if ($this->isPrivateAddress($this->hostOf($source->location))) {
             throw new \RuntimeException('private address');
         }
 
@@ -83,4 +74,33 @@ class SourceReader
 
         return trim(preg_replace('/\s+/', ' ', $text));
     }
-}app/Services/GeminiClient.php
+
+    private function hostOf(?string $url): string
+    {
+        $host = strtolower(parse_url((string) $url, PHP_URL_HOST) ?? '');
+
+        return preg_replace('/^www\./', '', $host);
+    }
+
+    private function isBlockedHost(?string $url): bool
+    {
+        $host = $this->hostOf($url);
+
+        foreach (self::BLOCKED_HOSTS as $blocked) {
+            if ($host === $blocked || str_ends_with($host, '.' . $blocked)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // true when the link points at our own machine or the local network
+    private function isPrivateAddress(string $host): bool
+    {
+        $ip = gethostbyname($host);
+        $isPublicIp = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+
+        return $isPublicIp === false;
+    }
+}

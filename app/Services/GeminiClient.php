@@ -2,13 +2,16 @@
 
 namespace App\Services;
 
-use Illuminate\Http\Client\RequestException;
 use App\Exceptions\AiUnavailableException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 
 class GeminiClient
 {
+    // Google sends these codes when it is busy, so we try again
+    private const RETRY_STATUSES = [429, 500, 503];
+
     // sends one prompt, gives back the answer as a php array
     public function askJson(string $system, string $prompt): array
     {
@@ -16,9 +19,8 @@ class GeminiClient
         $url = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
 
         try {
-                        $response = Http::timeout(45)
-                ->retry(3, 2000, fn ($e) => $e instanceof RequestException
-                    && in_array($e->response->status(), [429, 500, 503]), throw: false)
+            $response = Http::timeout(45)
+                ->retry(3, 2000, fn ($e) => $this->shouldRetry($e), throw: false)
                 ->withHeaders(['x-goog-api-key' => config('services.gemini.key')])
                 ->post($url, [
                     'systemInstruction' => ['parts' => [['text' => $system]]],
@@ -42,5 +44,11 @@ class GeminiClient
         }
 
         return $data;
+    }
+
+    private function shouldRetry(\Throwable $e): bool
+    {
+        return $e instanceof RequestException
+            && in_array($e->response->status(), self::RETRY_STATUSES, true);
     }
 }
