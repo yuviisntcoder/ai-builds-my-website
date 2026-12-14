@@ -16,6 +16,7 @@ class ProjectController extends Controller
 {
     // SINGLE fields me ek hi jawab confirm hota hai; MULTI fields me kai options tick ho sakte hain.
     private const SINGLE = ['phone', 'email', 'address', 'hours'];
+
     private const MULTI = ['service', 'about'];
 
     // Website ke har section me sirf yehi form fields edit karne ki permission hai.
@@ -96,7 +97,7 @@ class ProjectController extends Controller
     public function show(string $token)
     {
         $project = $this->find($token);
-        $project->load(['sources', 'facts.source']);
+        $project->load(['sources', 'facts.source', 'sections']);
 
         // Web search ke suggestions tab tak sirf suggestions hain jab tak owner unhe choose na kare.
         $suggested = $project->sources->where('type', 'web')->where('status', 'suggested');
@@ -125,7 +126,7 @@ class ProjectController extends Controller
 
         $notice = null;
         // Agar web sources pehle se nahi hain, to business aur city ke basis par search karte hain.
-        if (!$project->sources()->where('type', 'web')->exists()) {
+        if (! $project->sources()->where('type', 'web')->exists()) {
             if ($this->saveWebResults($project, $searcher) === 0) {
                 $notice = 'The web search found nothing, so please add or paste your details.';
             }
@@ -187,7 +188,7 @@ class ProjectController extends Controller
         // Owner ke text ko naya readable source banate hain aur blocked source ko pasted mark karte hain.
         $project->sources()->create([
             'type' => 'pasted',
-            'label' => 'Pasted from ' . $blocked->label,
+            'label' => 'Pasted from '.$blocked->label,
             'status' => 'ok',
             'raw_text' => $data['details'],
         ]);
@@ -239,7 +240,7 @@ class ProjectController extends Controller
         $project = $this->find($token);
 
         // Kam se kam ek confirmed fact zaroori hai, warna generation rok kar user ko batate hain.
-        if (!$project->facts()->where('status', 'confirmed')->exists()) {
+        if (! $project->facts()->where('status', 'confirmed')->exists()) {
             return redirect()->route('projects.show', $token)
                 ->with('error', 'Please confirm at least one fact first.');
         }
@@ -278,8 +279,8 @@ class ProjectController extends Controller
         $project = $this->find($token);
         abort_if($project->sections->isEmpty(), 404);
 
-        // Pehle se slug ho to URL stable rahe; nahi to naam ke saath random suffix jodte hain.
-        $slug = $project->slug ?: ((Str::slug($project->business_name) ?: 'site') . '-' . Str::lower(Str::random(5)));
+        // Pehle se slug ho to URL stable rahe; nahi to unique naam banate hain.
+        $slug = $project->slug ?: $this->newUniqueSlug($project->business_name);
         $project->update(['slug' => $slug, 'status' => 'published', 'published_at' => now()]);
 
         return redirect()->route('projects.show', $token)->with('notice', 'Your website is live.');
@@ -319,7 +320,7 @@ class ProjectController extends Controller
         $section->update(['content' => $this->contentFromRequest($request, $key)]);
 
         // URL ka hash browser ko edited section tak scroll karata hai.
-        return redirect(route('projects.show', $token) . '#section-' . $key)
+        return redirect(route('projects.show', $token).'#section-'.$key)
             ->with('section_msg', ['key' => $key, 'type' => 'notice', 'text' => 'Saved your changes.']);
     }
 
@@ -333,7 +334,7 @@ class ProjectController extends Controller
         $project = $this->find($token);
         abort_unless(in_array($key, ['hero', 'about', 'services', 'contact'], true), 404);
 
-        $back = route('projects.show', $token) . '#section-' . $key;
+        $back = route('projects.show', $token).'#section-'.$key;
 
         try {
             $generator->generate($project, $key);
@@ -367,6 +368,9 @@ class ProjectController extends Controller
         $typed = trim((string) $request->input("custom.$field", ''));
         if ($choice === null && $typed === '') {
             return; // Is field ka jawab nahi aaya, isliye uske existing facts nahi badalte.
+        }
+        if ($choice === 'custom' && $typed === '') {
+            return; // Custom option choona gaya par text nahi likha; galti se sab candidates reject mat karo.
         }
 
         // Rejected facts ko choices se bahar rakhte hain; abhi tak ke valid candidates load hote hain.
@@ -432,10 +436,22 @@ class ProjectController extends Controller
                 'status' => 'suggested',
                 'raw_text' => $r['snippet'],
             ]);
+            $known[] = $r['url'];
             $saved++;
         }
 
         return $saved;
+    }
+
+    private function newUniqueSlug(string $businessName): string
+    {
+        $base = Str::slug($businessName) ?: 'site';
+
+        do {
+            $slug = $base.'-'.Str::lower(Str::random(5));
+        } while (Project::where('slug', $slug)->exists());
+
+        return $slug;
     }
 
     /*

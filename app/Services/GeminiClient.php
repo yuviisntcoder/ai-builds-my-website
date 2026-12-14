@@ -16,12 +16,18 @@ class GeminiClient
     public function askJson(string $system, string $prompt): array
     {
         $model = config('services.gemini.model');
+        $key = config('services.gemini.key');
+
+        if (! $model || ! $key) {
+            throw new AiUnavailableException('Gemini is not configured');
+        }
+
         $url = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
 
         try {
             $response = Http::timeout(45)
                 ->retry(3, 2000, fn ($e) => $this->shouldRetry($e), throw: false)
-                ->withHeaders(['x-goog-api-key' => config('services.gemini.key')])
+                ->withHeaders(['x-goog-api-key' => $key])
                 ->post($url, [
                     'systemInstruction' => ['parts' => [['text' => $system]]],
                     'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
@@ -32,14 +38,14 @@ class GeminiClient
         }
 
         if ($response->failed()) {
-            throw new AiUnavailableException('Gemini returned ' . $response->status());
+            throw new AiUnavailableException('Gemini returned '.$response->status());
         }
 
         $text = $response->json('candidates.0.content.parts.0.text');
         $data = json_decode($text ?? '', true);
 
         // empty or broken answer counts as a failure too
-        if (!is_array($data)) {
+        if (! is_array($data)) {
             throw new AiUnavailableException('Gemini sent an answer we could not read');
         }
 

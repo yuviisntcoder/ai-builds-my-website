@@ -20,6 +20,7 @@ class SourceReader
     {
         if ($source->type !== 'file' && $this->isBlockedHost($source->location)) {
             $source->update(['status' => 'blocked']);
+
             return;
         }
 
@@ -29,6 +30,7 @@ class SourceReader
                 : $this->readLink($source);
         } catch (\Throwable $e) {
             $source->update(['status' => 'failed']);
+
             return;
         }
 
@@ -45,7 +47,7 @@ class SourceReader
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
         if ($ext === 'pdf') {
-            return (new Parser())->parseFile($path)->getText();
+            return (new Parser)->parseFile($path)->getText();
         }
         if ($ext === 'txt') {
             return file_get_contents($path);
@@ -62,6 +64,7 @@ class SourceReader
 
         $response = Http::timeout(15)
             ->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; WebsiteBuilder)'])
+            ->withOptions(['allow_redirects' => false])
             ->get($source->location);
 
         if ($response->failed()) {
@@ -87,7 +90,7 @@ class SourceReader
         $host = $this->hostOf($url);
 
         foreach (self::BLOCKED_HOSTS as $blocked) {
-            if ($host === $blocked || str_ends_with($host, '.' . $blocked)) {
+            if ($host === $blocked || str_ends_with($host, '.'.$blocked)) {
                 return true;
             }
         }

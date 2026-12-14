@@ -90,6 +90,38 @@ textarea {
 .pick input {
     margin-top: 4px;
 }
+
+.skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 8px;
+    z-index: 1000;
+    background: #fff;
+    color: #111;
+    padding: 10px 14px;
+    border-radius: 6px;
+}
+
+.skip-link:focus {
+    left: 8px;
+}
+
+:focus-visible {
+    outline: 3px solid #f59e0b;
+    outline-offset: 2px;
+}
+
+input,
+textarea,
+button,
+a {
+    font: inherit;
+}
+
+button:disabled {
+    cursor: wait;
+    opacity: 0.65;
+}
 button.secondary {
     background: #e5e7eb;
     color: #111;
